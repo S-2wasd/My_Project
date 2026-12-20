@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>DOUBLE PONG</title>
+    <style>
+      body { margin: 0; background: #111; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; }
+      canvas { border: 1px solid #444; background: #000; }
+
+      /* UI — симметрично через flex */
+      #ui { position: absolute; top: 10px; width: 100%; display: flex; justify-content: space-between; align-items: flex-start; padding: 0 20px; box-sizing: border-box; pointer-events: none; }
+      .zone-block { width: 45%; }
+      .zone-label { font-size: 16px; font-weight: bold; margin-bottom: 4px; }
+      .score-row { font-size: 18px; margin: 2px 0; }
+
+      #result { font-size: 32px; margin-top: 20px; display: none; text-shadow: 0 0 4px rgba(255,255,255,0.7); }
+
+      .btn-group { margin-top: 15px; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; pointer-events: auto; }
+      button { padding: 12px 24px; font-size: 16px; cursor: pointer; background: #333; color: white; border: 1px solid #555; }
+      button:hover { background: #444; }
+      button.active { background: #ffaa00; color: black; }
+
+      /* Экран старта */
+      #startScreen { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; z-index: 10; }
+      h1 { margin: 0 0 15px 0; font-size: 42px; letter-spacing: 2px; text-transform: uppercase; }
+
+      /* Кнопка паузы — правый нижний угол, статистику не перекрывает */
+      #pauseBtn { position: absolute; right: 20px; bottom: 20px; pointer-events: auto; z-index: 5; }
+    </style>
+  </head>
+  <body>
+    <!-- UI со счётчиками (симметрично) -->
+    <div id="ui">
+      <div class="zone-block">
+        <div class="zone-label">Вы</div>
+        <div class="score-row">Кирпичей: <span id="scoreL">0</span></div>
+        <div class="score-row">Жизни: <span id="livesL">3</span></div>
+      </div>
+
+      <div class="zone-block" style="text-align: right;">
+        <div class="zone-label">Компьютер</div>
+        <div class="score-row">Кирпичей: <span id="scoreR">0</span></div>
+        <div class="score-row">Жизни: <span id="livesR">3</span></div>
+      </div>
+    </div>
+
+    <!-- Экран результата и кнопки после раунда -->
+    <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: auto;">
+      <div id="result"></div>
+      <div class="btn-group">
+        <button id="restartBtn" style="display:none;">Ещё раз</button>
+        <button id="toMenuBtn" style="display:none;">В меню</button>
+      </div>
+    </div>
+
+    <!-- Кнопка паузы (правый нижний угол) -->
+    <button id="pauseBtn" style="display:none;">Пауза</button>
+
+    <!-- Главный экран (старт) -->
+    <div id="startScreen">
+      <h1>DOUBLE PONG</h1>
+      <p style="margin-bottom:20px; color:#aaa;">Выберите управление:</p>
+      <div class="btn-group" style="margin-bottom:25px;">
+        <button id="btnKeys" class="active">Клавиши (A/D или ←/→)</button>
+        <button id="btnMouse">Мышь</button>
+      </div>
+      <button id="btnStart" style="padding:16px 32px; font-size:20px;">ИГРАТЬ</button>
+    </div>
+
+    <canvas id="game" width="800" height="600"></canvas>
+
+    <script>
+      const canvas = document.getElementById('game');
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+      const HALF_W = W / 2;
+
+      // Управление
+      const keys = {};
+      window.addEventListener('keydown', e => keys[e.code] = true);
+      window.addEventListener('keyup', e => keys[e.code] = false);
+
+      let mouseX = 0;
+      window.addEventListener('mousemove', e => {
+        const rect = canvas.getBoundingClientRect();
+        mouseX = e.clientX - rect.left;
+      });
+
+      const BRICK_W = 60;
+      const BRICK_H = 20;
+      const ROWS = 5;
+      const COLS = 6;
+      const MAX_LIVES = 3;
+      const ACCELERATION_INTERVAL = 10000; // ускорение каждые 10 сек
+      const SPEED_INCREMENT_FACTOR = 1.05;
+
+      function createBricks(offsetX) {
+        const bricks = [];
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            bricks.push({
+              x: offsetX + 10 + c * (BRICK_W + 4),
+              y: 40 + r * (BRICK_H + 4),
+              w: BRICK_W,
+              h: BRICK_H,
+              active: true
+            });
+          }
+        }
+        return bricks;
+      }
+
+      function respawnBall(zone) {
+        const p = zone.paddle;
+        zone.ball = {
+          x: p.x + p.w / 2,
+          y: p.y - 30,
+          vx: (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 2),
+          vy: -4,
+          r: 8
+        };
+      }
+
+      function resetZone(offsetX, isBot) {
+        const zone = {
+          offsetX,
+          lives: MAX_LIVES,
+          paddle: { x: offsetX + HALF_W / 2 - 35, y: H - 40, w: 70, h: 10, speed: 7 },
+          ball: null,
+          bricks: createBricks(offsetX),
+          remaining: ROWS * COLS,
+          won: false,
+          isBot
+        };
+        respawnBall(zone);
+        return zone;
+      }
+
+      const game = {
+        zones: [ resetZone(0, false), resetZone(HALF_W, true) ],
+        running: false,
+        paused: false,
+        winner: null,
+        lastAcceleration: 0
+      };
+
+      function updateBall(zone) {
+        const ball = zone.ball;
+        const paddle = zone.paddle;
+        const left = zone.offsetX;
+        const right = zone.offsetX + HALF_W;
+
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+
+        if (ball.x - ball.r < left) { ball.x = left + ball.r; ball.vx = Math.abs(ball.vx); }
+        if (ball.x + ball.r > right) { ball.x = right - ball.r; ball.vx = -Math.abs(ball.vx); }
+        if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+
+        const pLeft = paddle.x, pRight = paddle.x + paddle.w, pTop = paddle.y;
+        if (
+          ball.vy > 0 &&
+          ball.x + ball.r > pLeft && ball.x - ball.r < pRight &&
+          ball.y + ball.r > pTop && ball.y - ball.r < pTop + paddle.h
+        ) {
+          const dx = (ball.x - (pLeft + paddle.w / 2)) / (paddle.w / 2);
+          ball.vx = dx * 5;
+          ball.vy = -Math.abs(ball.vy);
+          ball.y = pTop - ball.r;
+        }
+
+        for (const b of zone.bricks) {
+          if (!b.active) continue;
+          if (
+            ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w &&
+            ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h
+          ) {
+            b.active = false;
+            if (Math.abs(ball.vx) > Math.abs(ball.vy)) ball.vx = -ball.vx;
+            else ball.vy = -ball.vy;
+            break;
+          }
+        }
+
+        return ball.y - ball.r > H; // мяч ушёл вниз
+      }
+
+      function updateBot(zone) {
+        const p = zone.paddle;
+        const left = zone.offsetX + 2;
+        const right = zone.offsetX + HALF_W - p.w - 2;
+        const speed = p.speed * 0.9;
+
+        let target = zone.offsetX + HALF_W / 2 - p.w / 2;
+        if (zone.ball.vy > 0) target = zone.ball.x - p.w / 2;
+
+        if (Math.abs(target - p.x) > 5) {
+          p.x = target > p.x ? Math.min(p.x + speed, right) : Math.max(p.x - speed, left);
+        }
+      }
+
+      function draw() {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, W, H);
+
+        game.zones.forEach((z, i) => {
+          z.bricks.forEach(b => { if (!b.active) return; ctx.fillStyle = '#4caf50'; ctx.fillRect(b.x, b.y, b.w, b.h); });
+          ctx.fillStyle = i === 0 ? '#fff' : '#ffaa00';
+          ctx.fillRect(z.paddle.x, z.paddle.y, z.paddle.w, z.paddle.h);
+          ctx.beginPath(); ctx.arc(z.ball.x, z.ball.y, z.ball.r, 0, Math.PI * 2); ctx.fill();
+        });
+
+        ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.beginPath();
+        ctx.moveTo(HALF_W, 0); ctx.lineTo(HALF_W, H); ctx.stroke();
+      }
+
+      // Включить/выключить паузу (общая функция для кнопки и пробела)
+      function togglePause() {
+        if (!game.running) return;
+        game.paused = !game.paused;
+        if (!game.paused) {
+          // Сбрасываем таймер ускорения, чтобы после паузы не было рывка скорости
+          game.lastAcceleration = performance.now();
+        }
+        const pauseBtn = document.getElementById('pauseBtn');
+        if (pauseBtn) {
+          pauseBtn.textContent = game.paused ? 'Продолжить' : 'Пауза';
+        }
+      }
+
+      // Пауза на пробел
+      window.addEventListener('keydown', e => {
+        if (e.code === 'Space') {
+          e.preventDefault(); // чтобы страница не скроллилась
+          togglePause();
+        }
+      });
+
+      function endGame(playerWon) {
+        game.running = false;
+        game.paused = false;
+        document.getElementById('pauseBtn').style.display = 'none';
+        const res = document.getElementById('result');
+        res.textContent = playerWon ? 'Победа!' : 'Поражение';
+        res.style.display = 'block';
+        document.getElementById('restartBtn').style.display = 'inline-block';
+        document.getElementById('toMenuBtn').style.display = 'inline-block';
+      }
+
+      function loop(timestamp) {
+        if (!game.running) return; // игра окончена — цикл останавливается
+
+        // ИСПРАВЛЕНО: на паузе цикл НЕ умирает, а просто пропускает обновление
+        // и продолжает ждать следующего кадра, чтобы паузу можно было снять.
+        if (!game.paused) {
+          // Ускорение мяча каждые 10 секунд
+          if (timestamp - game.lastAcceleration >= ACCELERATION_INTERVAL) {
+            game.zones.forEach(z => {
+              z.ball.vx *= SPEED_INCREMENT_FACTOR;
+              z.ball.vy *= SPEED_INCREMENT_FACTOR;
+            });
+            game.lastAcceleration = timestamp;
+          }
+
+          const z0 = game.zones[0];
+          // Управление игроком
+          if (document.getElementById('btnMouse').classList.contains('active')) {
+            const targetX = Math.max(0, Math.min(mouseX - z0.paddle.w / 2, HALF_W - z0.paddle.w));
+            z0.paddle.x = targetX;
+          } else {
+            if (keys['ArrowLeft'] || keys['KeyA']) z0.paddle.x = Math.max(0, z0.paddle.x - z0.paddle.speed);
+            if (keys['ArrowRight'] || keys['KeyD']) z0.paddle.x = Math.min(HALF_W - z0.paddle.w, z0.paddle.x + z0.paddle.speed);
+          }
+
+          // Обновление обеих зон
+          for (const z of game.zones) {
+            if (z.isBot) updateBot(z);
+            const lost = updateBall(z);
+
+            if (lost) {
+              z.lives--;
+              // ИСПРАВЛЕНО v1.4.1: концом жизней зона ПРОИГРЫВАЕТ,
+              // поэтому побеждает противник: endGame(z.isBot)
+              if (z.lives <= 0) { endGame(z.isBot); break; }
+              respawnBall(z);
+            }
+            // Проверка, остались ли кирпичи
+            z.remaining = z.bricks.filter(b => b.active).length;
+            // ИСПРАВЛЕНО v1.4.1: очистивший своё поле ВЫИГРЫВАЕТ,
+            // поэтому если поле очистил игрок — endGame(!z.isBot) = true
+            if (z.remaining === 0) { endGame(!z.isBot); break; }
+          }
+
+          // Отрисовка счёта
+          game.zones.forEach((z, i) => {
+            document.getElementById(i === 0 ? 'scoreL' : 'scoreR').textContent = z.remaining;
+            document.getElementById(i === 0 ? 'livesL' : 'livesR').textContent = z.lives;
+          });
+
+          draw();
+        }
+
+        requestAnimationFrame(loop);
+      }
+
+      // Переключение управления: клавиши / мышь
+      const btnKeys = document.getElementById('btnKeys');
+      const btnMouse = document.getElementById('btnMouse');
+      btnKeys.addEventListener('click', () => {
+        btnKeys.classList.add('active');
+        btnMouse.classList.remove('active');
+      });
+      btnMouse.addEventListener('click', () => {
+        btnMouse.classList.add('active');
+        btnKeys.classList.remove('active');
+      });
+
+      // Кнопка «ИГРАТЬ»
+      document.getElementById('btnStart').addEventListener('click', () => {
+        document.getElementById('startScreen').style.display = 'none';
+        game.running = true;
+        game.paused = false;
+        game.lastAcceleration = performance.now();
+        document.getElementById('pauseBtn').style.display = 'inline-block';
+        loop(performance.now());
+      });
+
+      // Пауза (кнопка) — теперь через общую функцию
+      document.getElementById('pauseBtn').addEventListener('click', togglePause);
+
+      // Рестарт
+      document.getElementById('restartBtn').addEventListener('click', () => {
+        game.zones[0] = resetZone(0, false);
+        game.zones[1] = resetZone(HALF_W, true);
+        game.running = true;
+        game.paused = false;
+        game.winner = null;
+        game.lastAcceleration = performance.now();
+
+        document.getElementById('result').style.display = 'none';
+        document.getElementById('restartBtn').style.display = 'none';
+        document.getElementById('toMenuBtn').style.display = 'none';
+        document.getElementById('pauseBtn').style.display = 'inline-block';
+        document.getElementById('pauseBtn').textContent = 'Пауза';
+
+        loop(performance.now());
+      });
+
+      // В меню
+      document.getElementById('toMenuBtn').addEventListener('click', () => {
+        game.running = false;
+        game.paused = false;
+        document.getElementById('pauseBtn').style.display = 'none';
+        document.getElementById('result').style.display = 'none';
+        document.getElementById('restartBtn').style.display = 'none';
+        document.getElementById('toMenuBtn').style.display = 'none';
+        document.getElementById('startScreen').style.display = 'block';
+      });
+    </script>
+  </body>
+</html>
